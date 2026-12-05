@@ -1,7 +1,8 @@
-const { spawn } = require('node:child_process')
-const { isAbsolute } = require('node:path')
-const { createInterface } = require('node:readline')
-const { OrcaError } = require('./pairing')
+import { spawn } from 'node:child_process'
+import { isAbsolute } from 'node:path'
+import { createInterface } from 'node:readline'
+import { OrcaError } from './pairing'
+import { isRecord, type Cancel, type RpcClient, type RpcParams } from './rpc'
 
 const operations = new Map(Object.entries({
   'status.get': 'inspect',
@@ -36,25 +37,33 @@ const operations = new Map(Object.entries({
   'agentSession.queuedMessagesResume': 'queueResume'
 }))
 
-class CliChatHost {
-  constructor(config, binding = '-') {
+interface CliConfig {
+  node: string
+  entry: string
+  profile: string
+  environment: string
+}
+
+export class CliChatHost implements RpcClient {
+  private readonly active = new Set<Cancel>()
+
+  constructor(private readonly config: CliConfig, private readonly binding = '-') {
     for (const path of [config.node, config.entry, config.profile]) {
       if (typeof path !== 'string' || !isAbsolute(path)) throw new OrcaError('invalid_argument')
     }
     if (typeof config.environment !== 'string' || !config.environment.trim()) throw new OrcaError('invalid_argument')
-    this.config = config
-    this.binding = binding
-    this.active = new Set()
   }
 
-  invoke(method, params, next, fail, streaming) {
+  private invoke(method: string, params: RpcParams | null, next: (value: unknown) => void,
+    fail: (error: OrcaError) => void, streaming: boolean): Cancel {
     const operation = operations.get(method)
     if (!operation) {
       queueMicrotask(() => fail(new OrcaError('method_not_found')))
       return () => {}
     }
     const { node, entry, profile, environment } = this.config
-    const session = operation === 'fork' ? params?.forkFrom?.sessionId : params?.envelope?.sessionId ?? params?.sessionId ?? '-'
+    const session = operation === 'fork' ? params?.forkFrom?.sessionId ?? '-' : params?.envelope?.sessionId ?? params?.sessionId ?? '-'
+    const request = JSON.stringify(params ?? null)
     const env = { ...process.env }
     for (const name of ['NODE_OPTIONS', 'NODE_PATH', 'ORCA_PAIRING_CODE', 'ORCA_REMOTE_PAIRING', 'ORCA_ENVIRONMENT', 'ELECTRON_RUN_AS_NODE']) {
       delete env[name]
@@ -69,7 +78,7 @@ class CliChatHost {
       if (ended) return
       ended = true
       clearTimeout(timer)
-      this.active.delete(stop)
+      this.active.delete(disconnect)
       lines.close()
       if (child.exitCode === null && child.signalCode === null) {
         child.kill()
@@ -80,42 +89,45 @@ class CliChatHost {
         child.once('exit', () => clearTimeout(force))
       }
     }
-    const abort = code => {
+    const abort = (code: string) => {
       if (ended) return
       stop()
       fail(new OrcaError(code))
     }
+    const disconnect = () => {
+      if (streaming) stop()
+      else abort('disconnected')
+    }
     const timer = setTimeout(() => abort('response_timeout'), operation === 'fork' ? 90000 : 24000)
-    this.active.add(stop)
+    this.active.add(disconnect)
     lines.on('line', line => {
       if (ended) return
-      let result
+      let result: unknown
       try { result = JSON.parse(line) } catch { return abort('invalid_protocol') }
-      if (result?.error) return abort(/^[a-z_]{1,100}$/.test(result.error) ? result.error : 'runtime_error')
-      if (!result || !Object.hasOwn(result, 'value') ||
+      if (!isRecord(result)) return abort('invalid_protocol')
+      if (result.error) return abort(typeof result.error === 'string' && /^[a-z_]{1,100}$/.test(result.error) ? result.error : 'runtime_error')
+      if (!Object.hasOwn(result, 'value') ||
           (this.binding !== '-' && result.binding !== this.binding)) return abort('runtime_replaced')
       clearTimeout(timer)
-      if (!streaming) stop()
+      if (!streaming || (isRecord(result.value) && result.value.type === 'end')) stop()
       next(result.value)
     })
     child.once('error', () => abort('disconnected'))
     child.once('close', () => abort('disconnected'))
     child.stdin.on('error', () => abort('disconnected'))
-    child.stdin.end(JSON.stringify(params ?? null))
+    child.stdin.end(request)
     return stop
   }
 
-  call(method, params) {
+  call(method: string, params: RpcParams | null): Promise<unknown> {
     return new Promise((resolve, reject) => this.invoke(method, params, resolve, reject, false))
   }
 
-  stream(method, params, next, fail) {
+  stream(method: string, params: RpcParams | null, next: (value: unknown) => void, fail: (error: OrcaError) => void): Cancel {
     return this.invoke(method, params, next, fail, true)
   }
 
   close() {
-    for (const stop of this.active) stop()
+    for (const disconnect of this.active) disconnect()
   }
 }
-
-module.exports = { CliChatHost }

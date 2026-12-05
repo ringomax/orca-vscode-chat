@@ -2,12 +2,8 @@
   "name": "orca-chat",
   "displayName": "Orca Chat",
   "description": "Continue an existing paired Orca conversation from VS Code.",
-  "version": "0.21.1",
+  "version": "0.21.2",
   "publisher": "orca-local",
-  "repository": {
-    "type": "git",
-    "url": "https://github.com/ringomax/orca-vscode-chat.git"
-  },
   "private": true,
   "engines": {
     "vscode": "^1.149.0"
@@ -26,9 +22,12 @@
   },
   "scripts": {
     "build": "esbuild src/extension.js --bundle --platform=node --format=cjs --external:vscode --outfile=dist/extension.cjs && node scripts/build-native.cjs && node scripts/build-native-styles.cjs",
-    "test": "node --test test/*.test.js",
-    "vscode:prepublish": "npm run build",
-    "package": "vsce package --no-dependencies --allow-missing-repository --skip-license"
+    "test": "vitest run",
+    "vscode:prepublish": "npm run check && npm run build",
+    "package": "vsce package --no-dependencies --allow-missing-repository --skip-license",
+    "test:coverage": "vitest run --coverage",
+    "typecheck": "tsc -p tsconfig.json",
+    "check": "npm run typecheck && npm test"
   },
   "contributes": {
     "viewsContainers": {
@@ -149,9 +148,14 @@
   "devDependencies": {
     "@tailwindcss/node": "4.3.5",
     "@tailwindcss/oxide": "4.3.5",
+    "@types/node": "24.19.4",
+    "@types/ws": "8.18.2",
+    "@vitest/coverage-v8": "5.1.2",
     "@vscode/vsce": "4.1.1",
     "esbuild": "0.28.2",
-    "tailwindcss": "4.3.5"
+    "tailwindcss": "4.3.5",
+    "typescript": "7.0.2",
+    "vitest": "5.1.2"
   },
   "overrides": {
     "@tiptap/extension-blockquote": "3.31.3",

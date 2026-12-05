@@ -1,6 +1,6 @@
-const test = require('node:test')
-const assert = require('node:assert/strict')
-const { Journal, capture, envelope, sendBody } = require('../src/conversation')
+import { test } from 'vitest'
+import assert from 'node:assert/strict'
+import { Journal, capture, envelope, sendBody } from '../src/conversation'
 
 const id = 'existing-chat'
 const point = (sequence, epoch = 'epoch-one') => ({ epoch, sequence })
@@ -67,7 +67,7 @@ test('backfills after reconnect without duplicates and waits for the final catch
   journal.apply({ ...batch([old, newRow], 2), hasNewer: true })
   assert.equal(journal.ready, false)
   journal.apply({ ...batch([newRow], 3, { removedItemIds: ['old'] }), fence: 2 })
-  journal.merge([old])
+  journal.mergeHistory([old])
   assert.deepEqual(journal.ordered(), [newRow])
   assert.equal(journal.ready, true)
   assert.equal(journal.fence, 2)
@@ -110,4 +110,64 @@ test('keeps the host child roster across ordinary batches and clears it on reset
   assert.deepEqual(journal.backgroundTasks, roster)
   journal.apply(open('reset', [], point(1, 'new-epoch'), 8))
   assert.equal(journal.backgroundTasks, undefined)
+})
+
+test('a malformed reset preserves the last confirmed journal and fence', () => {
+  const journal = new Journal(id)
+  const prior = row('kept', 2, 1, 'user', 'Keep this history')
+  journal.apply(open('snapshot', [prior], point(2), 7))
+
+  const corrupt = row('invalid', 3, 1, 'assistant', null)
+  assert.throws(() => journal.apply(open('reset', [corrupt], point(3, 'next-epoch'), 8)), /Invalid journal rows/)
+  assert.deepEqual(journal.ordered(), [prior])
+  assert.deepEqual(journal.cursor, point(2))
+  assert.equal(journal.fence, 7)
+})
+
+test('a malformed live page cannot apply tombstones or advance the fence', () => {
+  const journal = new Journal(id)
+  const prior = row('kept', 2, 1, 'user', 'Keep this history')
+  journal.apply(open('snapshot', [prior], point(2), 7))
+
+  assert.throws(() => journal.apply({ ...batch([null], 3, { removedItemIds: ['kept'] }), fence: 8 }),
+    /Invalid journal rows/)
+  assert.deepEqual(journal.ordered(), [prior])
+  assert.equal(journal.removals.size, 0)
+  assert.deepEqual(journal.cursor, point(2))
+  assert.equal(journal.fence, 7)
+})
+
+test('a batch from a different chat leaves rows, cursor and queue untouched', () => {
+  const journal = new Journal(id)
+  const prior = row('kept', 2, 1, 'user', 'Keep this history')
+  journal.apply(open('snapshot', [prior], point(2), 7))
+
+  journal.apply({ ...batch([], 3, { removedItemIds: ['kept'] }), sessionId: 'other-chat', fence: 99,
+    queuedMessages: [{ messageId: 'other-queue' }] })
+
+  assert.deepEqual(journal.ordered(), [prior])
+  assert.deepEqual(journal.queuedMessages, [])
+  assert.equal(journal.fence, 7)
+})
+
+test('a tombstone prevents stale history from resurrecting a deleted row', () => {
+  const journal = new Journal(id)
+  const prior = row('deleted', 2, 1, 'user', 'Obsolete')
+  journal.apply(open('snapshot', [prior], point(2), 7))
+  journal.apply(batch([], 3, { removedItemIds: ['deleted'] }))
+  journal.mergeHistory([prior])
+  assert.deepEqual(journal.ordered(), [])
+})
+
+test('older pages fill missing submissions without rolling back live delivery', () => {
+  const journal = new Journal(id)
+  journal.apply(open('snapshot', [], point(2), 7))
+  const accepted = { clientMessageId: 'current', dispatchState: 'accepted' }
+  const older = { clientMessageId: 'older', dispatchState: 'pending' }
+  journal.apply(batch([], 3, { submissions: [accepted] }))
+  journal.mergeHistory([], [{ ...accepted, dispatchState: 'pending' }, older])
+  assert.deepEqual(journal.submissions.get('current'), accepted)
+  assert.deepEqual(journal.submissions.get('older'), older)
+  journal.apply(batch([], 4, { submissions: [{ ...older, dispatchState: 'accepted' }] }))
+  assert.equal(journal.submissions.get('older').dispatchState, 'accepted')
 })

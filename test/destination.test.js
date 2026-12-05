@@ -1,6 +1,6 @@
-const test = require('node:test')
-const assert = require('node:assert/strict')
-const { filterDestinations } = require('../media/destination')
+import { test } from 'vitest'
+import assert from 'node:assert/strict'
+import { filterDestinations } from '../media/destination'
 
 test('searches Japanese titles, bot names and normalized hosts without merging matching identities', () => {
   const chats = [

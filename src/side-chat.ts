@@ -1,16 +1,17 @@
-const { Journal } = require('./conversation')
+import { Journal } from './conversation'
+import { isRecord, type Cancel, type RpcStream } from './rpc'
 
-function canCreateSideWithQuestion(host) {
+export function canCreateSideWithQuestion(host: { features: readonly string[]; cli?: { rowActions: readonly string[] } }) {
   return host.features.includes('agentSession.create.message.v1') &&
     (!host.cli || host.cli.rowActions.includes('forkWithQuestion'))
 }
 
-function readSideFence(transport, sessionId, current, timeout = 8000) {
+export function readSideFence(transport: RpcStream, sessionId: string, current: () => boolean, timeout = 8000): Promise<number | undefined> {
   const journal = new Journal(sessionId)
   return new Promise(resolve => {
-    let unsubscribe
+    let unsubscribe: Cancel | undefined
     let finished = false
-    const finish = value => {
+    const finish = (value?: number) => {
       if (finished) return
       finished = true
       clearTimeout(timer)
@@ -20,7 +21,8 @@ function readSideFence(transport, sessionId, current, timeout = 8000) {
     const timer = setTimeout(() => finish(undefined), timeout)
     try {
       unsubscribe = transport.stream('agentSession.subscribe', { sessionId }, event => {
-        if (!current() || !['snapshot', 'reset', 'batch'].includes(event.type) || event.sessionId !== sessionId) {
+        if (finished) return
+        if (!current() || !isRecord(event) || typeof event.type !== 'string' || !['snapshot', 'reset', 'batch'].includes(event.type) || event.sessionId !== sessionId) {
           return finish(undefined)
         }
         try {
@@ -36,5 +38,3 @@ function readSideFence(transport, sessionId, current, timeout = 8000) {
     }
   })
 }
-
-module.exports = { canCreateSideWithQuestion, readSideFence }

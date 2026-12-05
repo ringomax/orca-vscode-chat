@@ -1,5 +1,7 @@
-function rasterPreview(result) {
-  if (result?.isImage !== true || result.isBinary !== true || typeof result.content !== 'string' ||
+import { isRecord } from './rpc'
+
+export function rasterPreview(result: unknown): string | undefined {
+  if (!isRecord(result) || result.isImage !== true || result.isBinary !== true || typeof result.content !== 'string' ||
       result.content.length > 4 * 1024 * 1024 || result.content.length % 4 ||
       !/^[A-Za-z0-9+/]+={0,2}$/.test(result.content)) return
   const header = Buffer.from(result.content.slice(0, 24), 'base64')
@@ -11,4 +13,3 @@ function rasterPreview(result) {
           ? 'image/webp' : undefined
   if (type && type === result.mimeType) return 'data:' + type + ';base64,' + result.content
 }
-module.exports = { rasterPreview }

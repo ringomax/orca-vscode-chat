@@ -1,14 +1,6 @@
-const { buildSync } = require('esbuild')
-const { resolve } = require('node:path')
-const test = require('node:test')
-const assert = require('node:assert/strict')
-const bundled = buildSync({
-  entryPoints: [resolve(__dirname, '../src/compose-upload.js')],
-  platform: 'node', bundle: true, write: false
-}).outputFiles[0].text
-const compiled = { exports: {} }
-new Function('module', 'exports', bundled)(compiled, compiled.exports)
-const { ComposerUploads, chunkLimit } = compiled.exports
+import { test } from 'vitest'
+import assert from 'node:assert/strict'
+import { ComposerUploads, chunkLimit } from '../src/compose-upload'
 const uploadId = '9f9814af-2638-4748-abcb-d9fc8436cd8b'
 
 function fixture() {
@@ -57,4 +49,28 @@ test('invalid offsets abort without forwarding the rejected chunk', async () => 
   await assert.rejects(transfer.run({ action: 'append', offset: 1, contentBase64: 'Bw==' }), /Invalid attachment chunk/)
   assert.deepEqual(calls.map(call => call.method), ['uploadStart', 'uploadAbort'])
   assert.equal(files.length, 0)
+})
+
+test('a commit response arriving after a chat switch cannot stage a file in either draft', async () => {
+  let rejectScope = false
+  let finishCommit
+  const files = []
+  const transfer = new ComposerUploads(async method => {
+    if (method === 'uploadStart') return { uploadId }
+    if (method === 'uploadAppend') return { receivedBytes: 1 }
+    if (method === 'uploadCommit') return new Promise(resolve => {
+      finishCommit = () => resolve({ path: '/orca/agent-session-attachments/' + uploadId + '/sample.txt',
+        name: 'sample.txt', byteLength: 1 })
+    })
+  }, () => !rejectScope, file => files.push(file))
+
+  await transfer.run({ action: 'start', name: 'sample.txt', byteLength: 1 })
+  await transfer.run({ action: 'append', offset: 0, contentBase64: 'Bw==' })
+  const commit = transfer.run({ action: 'commit' })
+  rejectScope = true
+  transfer.cancel()
+  finishCommit()
+
+  await assert.rejects(commit, /chat changed/)
+  assert.deepEqual(files, [])
 })

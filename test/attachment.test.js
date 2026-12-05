@@ -1,6 +1,6 @@
-const test = require('node:test')
-const assert = require('node:assert/strict')
-const { rasterPreview } = require('../src/attachment')
+import { test } from 'vitest'
+import assert from 'node:assert/strict'
+import { rasterPreview } from '../src/attachment'
 
 test('raster previews require matched encoded bytes and declared image type', () => {
   const content = Buffer.from('89504e470d0a1a0a0000000d49484452', 'hex').toString('base64')

@@ -11,7 +11,7 @@ export function childStopIds(
   const view = structuredSessionBackgroundTasksView(state, turnId)
   if (!view.supportsStop) return []
   const groups = view.children !== undefined ? buildBackgroundTaskGroupsFromViews(view.children, undefined)
-    : buildBackgroundTaskGroups(view.tasks, view.settledTasks)
+    : buildBackgroundTaskGroups(view.tasks, view.settledTasks, key => key)
   const ids = new Set<string>()
   const visit = (row: AgentChildRowModel) => {
     const id = backgroundTaskRowStopId(row, view.supportsStop)

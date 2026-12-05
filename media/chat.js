@@ -1,3 +1,4 @@
+const { ComposerSubmissions } = require('../src/draft')
 const { mountDestination } = require('./destination')
 const { mountFileIntake } = require('./native/file-intake')
 const { mountTimeline } = require('./native/timeline')
@@ -8,6 +9,7 @@ const { mountComposer, mountTranscript, mountComposerActions, mountNativeRows, s
 
 ;(() => {
   const api = acquireVsCodeApi()
+  const composerSubmissions = new ComposerSubmissions()
   const byId = id => document.getElementById(id)
   const renderDestination = mountDestination(byId('chats'), byId('destination-list'), id => send('select', { id }))
   const field = byId('draft')
@@ -62,7 +64,7 @@ const { mountComposer, mountTranscript, mountComposerActions, mountNativeRows, s
   const nativeRows = mountNativeRows(copyText, href => { if (href) send('revealFile', { href }) })
   function updateSend() {
     if (!current || !composer.input) return
-    byId('send').disabled = !current.writable || fileIntake.busy || current.uploadBusy ||
+    byId('send').disabled = composerSubmissions.has(id) || !current.writable || fileIntake.busy || current.uploadBusy ||
       (!composer.input.value.trim() && !current.attachments.length && !current.files.length)
     byId('enqueue').disabled = byId('send').disabled
   }
@@ -72,7 +74,7 @@ const { mountComposer, mountTranscript, mountComposerActions, mountNativeRows, s
     renderSidePane(undefined)
   }, { once: true })
   const renderSidePane = mountSidePane(byId('side-pane'), send, () => composer.input?.focus(),
-    (scope, row, blockIndex) => requestImage(row, blockIndex, scope), copyText)
+    (scope, row, blockIndex) => requestImage(row, blockIndex, scope), copyText, composerSubmissions)
   const timeline = mountTimeline({ rows, scroll: transcript }, copyText, send, requestImage, () => id)
   const renderNativeRequests = nativeRows.mountRequests(requests)
 
@@ -92,6 +94,13 @@ const { mountComposer, mountTranscript, mountComposerActions, mountNativeRows, s
 
   const drawSubagents = nativeRows.mountSubagents(byId('subagent-sheet'))
   window.addEventListener('message', ({ data: state }) => {
+    if (state.type === 'sendSettled') {
+      if (composerSubmissions.settle(state)) {
+        if (state.sessionId === id) updateSend()
+        renderSidePane.refreshSend(state.sessionId)
+      }
+      return
+    }
     if (state.type === 'uploadResult') {
       fileIntake.receive(state)
       renderSidePane.receiveUpload(state)
@@ -267,11 +276,11 @@ const { mountComposer, mountTranscript, mountComposerActions, mountNativeRows, s
     }
   })
   function submit(queue = false) {
-    if (byId('send').disabled || byId('compose').hidden) return
-    byId('send').disabled = true
-    byId('enqueue').disabled = true
+    if (!id || byId('send').disabled || byId('compose').hidden || !composerSubmissions.start(id, editVersion + 1)) return
+    editVersion++
+    updateSend()
     send('send', {
-      text: composer.input.value, editVersion: ++editVersion, queue,
+      text: composer.input.value, editVersion, queue,
       skillRefs: composer.input.pickedSkillRefs?.() ?? []
     })
   }

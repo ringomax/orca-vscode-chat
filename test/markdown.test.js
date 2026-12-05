@@ -1,6 +1,6 @@
-const assert = require('node:assert/strict')
-const test = require('node:test')
-const { codeSegments, renderMarkdown } = require('../media/markdown')
+import assert from 'node:assert/strict'
+import { test } from 'vitest'
+import { codeSegments, renderMarkdown } from '../media/markdown'
 
 class Node {
   constructor(tag, text = '') {

@@ -1,10 +1,12 @@
-const { randomUUID } = require('node:crypto')
-const { OrcaError } = require('./pairing')
+import { randomUUID } from 'node:crypto'
+import { OrcaError } from './pairing'
+import { isRecord, type Cancel, type RpcClient, type RpcParams } from './rpc'
 
-const localHost = 'local'
-const chatKey = (host, sessionId) => JSON.stringify([host, sessionId])
+export const localHost = 'local'
+export const chatKey = (host: string, sessionId: string) => JSON.stringify([host, sessionId])
 
-function chatAddress(key) {
+export function chatAddress(key: unknown) {
+  if (typeof key !== 'string' || key.length > 10_000) return undefined
   try {
     const parsed = JSON.parse(key)
     if (!Array.isArray(parsed) || parsed.length !== 2) return undefined
@@ -17,32 +19,29 @@ function chatAddress(key) {
   }
 }
 
-class PairedChatHost {
-  constructor(parent, key) {
-    this.parent = parent
-    this.key = key
-  }
+export class PairedChatHost implements RpcClient {
+  constructor(private readonly parent: RpcClient, private readonly key: string) {}
 
-  request(method, params) {
+  private request(method: string, params: RpcParams | null) {
     return { host: this.key, method, params,
       sessionId: params?.envelope?.sessionId ?? params?.sessionId ?? null }
   }
 
-  value(frame) {
-    if (frame?.host !== this.key || !Object.hasOwn(frame, 'value')) {
+  private value(frame: unknown) {
+    if (!isRecord(frame) || frame.host !== this.key || !Object.hasOwn(frame, 'value')) {
       throw new OrcaError('chat_bridge_host_changed')
     }
     return frame.value
   }
 
-  async call(method, params) {
+  async call(method: string, params: RpcParams | null) {
     return this.value(await this.parent.call('orcaChatBridge.call', this.request(method, params)))
   }
 
-  stream(method, params, next, fail) {
+  stream(method: string, params: RpcParams | null, next: (value: unknown) => void, fail: (error: Error) => void): Cancel {
     const streamId = randomUUID()
     let closed = false
-    let cancel
+    let cancel: Cancel | undefined
     const stop = () => {
       if (closed) return
       closed = true
@@ -55,19 +54,19 @@ class PairedChatHost {
         if (closed) return
         try {
           const value = this.value(frame)
-          if (value?.type === 'end') stop()
+          if (isRecord(value) && value.type === 'end') stop()
           next(value)
         } catch (error) {
           stop()
-          fail(error)
+          fail(error instanceof Error ? error : new OrcaError('invalid_protocol'))
         }
       },
       error => {
+        if (closed) return
         stop()
         fail(error)
       })
+    if (closed) cancel()
     return stop
   }
 }
-
-module.exports = { localHost, chatKey, chatAddress, PairedChatHost }

@@ -1,3 +1,4 @@
+import type { ComposerSubmissions } from '../../src/draft'
 import { EditorSelectionButton } from './composer-attachments'
 import { mountFileIntake } from './file-intake'
 import { mountTimeline } from './timeline'
@@ -61,9 +62,11 @@ export function mountSidePane(
   emit: (type: string, fields: Record<string, unknown>) => void,
   restoreFocus: () => void,
   image: (session: string, row: AgentJournalRenderItem, index: number) => Promise<string | undefined>,
-  copy: (text: string) => Promise<void>
+  copy: (text: string) => Promise<void>,
+  submissions: ComposerSubmissions
 ) {
   const root = createRoot(container)
+  let refreshSubmission: ((sessionId: string) => void) | undefined
   let uploadReceiver: ReturnType<typeof mountFileIntake> | undefined
   let receiver: ReturnType<typeof createComposerPicker> | undefined
 
@@ -87,6 +90,14 @@ export function mountSidePane(
     const version = useRef(state.editVersion)
     const cleared = useRef(state.clearedVersion)
     const [text, setText] = useState(state.text)
+    const [submitting, setSubmitting] = useState(() => submissions.has(state.id))
+    useLayoutEffect(() => {
+      const refresh = (sessionId: string) => {
+        if (sessionId === state.id) setSubmitting(submissions.has(sessionId))
+      }
+      refreshSubmission = refresh
+      return () => { if (refreshSubmission === refresh) refreshSubmission = undefined }
+    }, [state.id])
     const answerInput = useRef<HTMLTextAreaElement>(null)
     current.current = state
     const send = (type: string, fields: Record<string, unknown> = {}) =>
@@ -94,10 +105,12 @@ export function mountSidePane(
     const submit = (queue = false) => {
       const editor = composer.current?.input
       const value = editor?.value ?? ''
-      if (current.current.canSend && !uploadReceiver?.busy && !current.current.uploadBusy &&
-          (value.trim() || current.current.attachments.length || current.current.files.length)) send('send', {
-        text: value, editVersion: ++version.current, queue, skillRefs: editor?.pickedSkillRefs?.() ?? []
-      })
+      if (!current.current.canSend || uploadReceiver?.busy || current.current.uploadBusy ||
+          !(value.trim() || current.current.attachments.length || current.current.files.length) ||
+          !submissions.start(state.id, version.current + 1)) return
+      version.current++
+      setSubmitting(true)
+      send('send', { text: value, editVersion: version.current, queue, skillRefs: editor?.pickedSkillRefs?.() ?? [] })
     }
     const changed = () => {
       const value = composer.current?.input?.value ?? ''
@@ -233,10 +246,10 @@ export function mountSidePane(
             </div>
             <div className="composer-trailing">
               {state.canQueue && <NativeChatComposerPrimaryButton type="button" aria-label="Queue in side chat"
-                disabled={!state.canSend || uploading || state.uploadBusy || (!text.trim() && !state.attachments.length && !state.files.length)} onClick={() => submit(true)}><ListEnd /></NativeChatComposerPrimaryButton>}
+                disabled={submitting || !state.canSend || uploading || state.uploadBusy || (!text.trim() && !state.attachments.length && !state.files.length)} onClick={() => submit(true)}><ListEnd /></NativeChatComposerPrimaryButton>}
               {state.canStop && <NativeChatComposerPrimaryButton variant="secondary" type="button" aria-label="Stop side chat" onClick={() => send('stop')}><Square className="size-3.5 fill-current" /></NativeChatComposerPrimaryButton>}
               <NativeChatComposerPrimaryButton type="submit" aria-label="Send to side chat"
-                disabled={!state.canSend || uploading || state.uploadBusy || (!text.trim() && !state.attachments.length && !state.files.length)}><ArrowUp /></NativeChatComposerPrimaryButton>
+                disabled={submitting || !state.canSend || uploading || state.uploadBusy || (!text.trim() && !state.attachments.length && !state.files.length)}><ArrowUp /></NativeChatComposerPrimaryButton>
             </div>
           </div>
         </form>
@@ -262,5 +275,9 @@ export function mountSidePane(
     flushSync(() => root.render(state ? <SidePane key={state.id} state={state} /> : null))
     if (restore) restoreFocus()
   }
-  return Object.assign(render, { receive: (frame: unknown) => receiver?.receive(frame), receiveUpload: (frame: unknown) => uploadReceiver?.receive(frame) })
+  return Object.assign(render, {
+    receive: (frame: unknown) => receiver?.receive(frame),
+    receiveUpload: (frame: unknown) => uploadReceiver?.receive(frame),
+    refreshSend: (sessionId: string) => refreshSubmission?.(sessionId),
+  })
 }

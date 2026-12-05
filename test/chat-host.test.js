@@ -1,6 +1,6 @@
-const test = require('node:test')
-const assert = require('node:assert/strict')
-const { PairedChatHost, chatAddress, chatKey, localHost } = require('../src/chat-host')
+import { test } from 'vitest'
+import assert from 'node:assert/strict'
+import { PairedChatHost, chatAddress, chatKey, localHost } from '../src/chat-host'
 
 test('scopes equal native chat IDs by host and captures the host on every operation', async () => {
   const messages = []
@@ -40,4 +40,28 @@ test('stream cancellation is scoped and stale or misrouted frames cannot advance
   const [first, second, closeFirst, closeSecond] = requests
   assert.equal(closeFirst.params.streamId, first.params.streamId)
   assert.equal(closeSecond.params.streamId, second.params.streamId)
+})
+
+test('the bridge closes a synchronously refused subscription exactly once', () => {
+  const closes = []
+  let cancelled = 0
+  let failAfterStop
+  const parent = {
+    async call(method, params) { closes.push({ method, params }) },
+    stream(_method, _params, _next, fail) {
+      failAfterStop = fail
+      fail(new Error('early refusal'))
+      return () => { cancelled++ }
+    }
+  }
+  const host = new PairedChatHost(parent, 'peer')
+  const failures = []
+  const stop = host.stream('agentSession.subscribe', { sessionId: 'test' },
+    () => assert.fail('refused stream emitted a value'), error => failures.push(error.message))
+  stop()
+  failAfterStop(new Error('late refusal'))
+
+  assert.deepEqual(failures, ['early refusal'])
+  assert.equal(closes.length, 1)
+  assert.equal(cancelled, 1)
 })

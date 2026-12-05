@@ -1,6 +1,6 @@
-const assert = require('node:assert/strict')
-const test = require('node:test')
-const { parseOffer, validateOffer } = require('../src/pairing')
+import assert from 'node:assert/strict'
+import { test } from 'vitest'
+import { parseOffer, validateOffer } from '../src/pairing'
 
 const key = Buffer.alloc(32, 1).toString('base64')
 const offer = (scope, endpoint, extra) =>
@@ -29,4 +29,10 @@ test('retains direct mobile pairing and previously saved mobile credentials', ()
   assert.deepEqual(validateOffer(old), mobile)
   assert.throws(() => parseOffer(offer('mobile', 'ws://127.0.0.1:6677', { relay: {} })),
     { code: 'relay_unsupported' })
+})
+
+test('corrupt persisted offers and URLs fail with a stable error code', () => {
+  for (const value of [null, [], {}, { endpoint: 'not-a-url', publicKeyB64: 'A'.repeat(43) + '=', deviceToken: 'token' }]) {
+    assert.throws(() => validateOffer(value), { code: 'invalid_pairing_code' })
+  }
 })

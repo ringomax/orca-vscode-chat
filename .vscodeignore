@@ -19,3 +19,7 @@ vendor/native-picker/**
 !vendor/native-picker/LICENSE
 vendor/native-chat/**
 !vendor/native-chat/LICENSE
+
+coverage/**
+tsconfig.json
+vitest.config.mts

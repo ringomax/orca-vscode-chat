@@ -1,14 +1,6 @@
-const { buildSync } = require('esbuild')
-const { resolve } = require('node:path')
-const test = require('node:test')
-const assert = require('node:assert/strict')
-const bundled = buildSync({
-  entryPoints: [resolve(__dirname, '../media/native/draft-raster.js')],
-  platform: 'node', bundle: true, write: false
-}).outputFiles[0].text
-const compiled = { exports: {} }
-new Function('module', 'exports', bundled)(compiled, compiled.exports)
-const { rasterType } = compiled.exports
+import { test } from 'vitest'
+import assert from 'node:assert/strict'
+import { rasterType } from '../media/native/draft-raster'
 
 test('requires the matching raster signature and bounded dimensions for draft previews', () => {
   const bytes = Buffer.from('89504e470d0a1a0a0000000d494844520000003000000024', 'hex')

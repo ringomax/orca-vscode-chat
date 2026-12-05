@@ -1,7 +1,7 @@
-const test = require('node:test')
-const assert = require('node:assert/strict')
-const { sourceContext, sourceHost } = require('../src/source-context')
-const { capture, sourceDescription, sendBody } = require('../src/conversation')
+import { test } from 'vitest'
+import assert from 'node:assert/strict'
+import { sourceContext, sourceHost } from '../src/source-context'
+import { capture, sourceDescription, sendBody } from '../src/conversation'
 
 function uri(scheme, path, query = '', authority = '') {
   return { scheme, path, query, authority, toString: () => JSON.stringify([scheme, path, query, authority]) }
@@ -50,4 +50,11 @@ test('Remote SSH uses only the environment label and never a raw authority or lo
   assert.equal(sourceHost(remote, 'unknown', 'editor-host.example.com'), undefined)
   assert.equal(sourceHost(uri('file', '/local/file'), 'ssh-remote', 'editor-host.example.com'), undefined)
   assert.equal(sourceHost(uri('untitled', 'Untitled'), undefined, 'editor-host.example.com'), undefined)
+})
+
+test('unrecognized remote identifiers never read inherited properties or leak URI authority', () => {
+  const remote = uri('vscode-remote', '/test.ts', '', 'opaque-private-authority')
+  for (const remoteName of ['constructor', '__proto__', 'hasOwnProperty']) {
+    assert.equal(sourceHost(remote, remoteName, 'editor-host.example.com'), undefined)
+  }
 })

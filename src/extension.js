@@ -1,3 +1,6 @@
+const { readChatStatus } = require('./chat-status')
+const { admitDraftSend, applyDraftEdit } = require('./draft')
+const { isRecord } = require('./rpc')
 const { ComposerUploads, ticketPattern, countLimit, batchLimit, uploadedBlocks } = require('./compose-upload')
 const { formatNativeChatFileReference } = require('../vendor/native-chat/src/shared/native-chat/input/composer/agent-image-paste')
 const { canCreateSideWithQuestion, readSideFence } = require('./side-chat')
@@ -110,7 +113,22 @@ class ChatView {
         <div class="portable-composer-toolbar"><div class="composer-leading"><div class="composer-attach" id="native-attach" hidden></div><div id="editor-selection"></div></div>
         <div id="native-actions" class="composer-trailing"></div></div></div></form>
       </footer></div><div id="subagent-sheet"></div></section><section id="side-pane" aria-label="Side chat" hidden></section></div><script nonce="${nonce}" src="${script}"></script></body></html>`
-    const listener = webview.onDidReceiveMessage(message => void this.onMessage(message))
+    const listener = webview.onDidReceiveMessage(async message => {
+      if (this.view !== view) return
+      try {
+        await this.onMessage(message)
+      } catch {
+        if (this.view === view) {
+          this.notice = 'Orca Chat could not complete the operation.'
+          this.render()
+        }
+      } finally {
+        if (this.view === view && message?.type === 'send' &&
+            typeof message.sessionId === 'string' && Number.isSafeInteger(message.editVersion)) {
+          void webview.postMessage({ type: 'sendSettled', sessionId: message.sessionId, editVersion: message.editVersion })
+        }
+      }
+    })
     view.onDidDispose(() => {
       listener.dispose()
       if (this.view === view) {
@@ -401,8 +419,16 @@ class ChatView {
   subscribeStatus(host) {
     host.statusUnavailable = false
     host.cancelStatus?.()
-    host.cancelStatus = host.transport.stream('agentSession.subscribeStatus', null, event => {
+    host.cancelStatus = host.transport.stream('agentSession.subscribeStatus', null, frame => {
       if (!this.currentHost(host) || !host.available) return
+      let event
+      try {
+        event = readChatStatus(frame)
+      } catch (error) {
+        host.cancelStatus?.()
+        return this.hostUnavailable(host, error)
+      }
+      if (!event) return
       if (event.type === 'end') return this.hostUnavailable(host, new OrcaError('disconnected'))
       if (event.type === 'snapshot') {
         host.statuses = new Map(event.sessions.map(row => [row.sessionId, row]))
@@ -498,14 +524,19 @@ class ChatView {
       sessionId, ...(journal.cursor ? { cursor: journal.cursor } : {})
     }, event => {
       if (!this.currentHost(host) || !host.available || this.journal !== journal) return
-      if (event.type === 'end') return this.hostUnavailable(host, new OrcaError('disconnected'))
-      if (!['snapshot', 'reset', 'batch'].includes(event.type) || event.sessionId !== sessionId) {
-        return this.hostUnavailable(host, new OrcaError('invalid_protocol'))
+      const invalidate = code => {
+        journal.ready = false
+        this.unsubscribe?.()
+        this.hostUnavailable(host, new OrcaError(code))
+      }
+      if (event?.type === 'end') return invalidate('disconnected')
+      if (!isRecord(event) || !['snapshot', 'reset', 'batch'].includes(event.type) || event.sessionId !== sessionId) {
+        return invalidate('invalid_protocol')
       }
       try {
         journal.apply(event)
       } catch {
-        return this.hostUnavailable(host, new OrcaError('invalid_protocol'))
+        return invalidate('invalid_protocol')
       }
       if (host.key === localHost && host.statusUnavailable && journal.ready) this.subscribeStatus(host)
       if (event.currentRequests?.version && journal.requestVersion !== event.currentRequests.version) {
@@ -571,8 +602,7 @@ class ChatView {
       })
       if (!this.hasJournal(journal) || !this.currentHost(host) || journal.olderCursor !== cursor) return
       if (!result.ok || result.page.epoch !== journal.cursor.epoch) throw new OrcaError('history_changed')
-      journal.merge(result.page.items)
-      journal.mergeSubmissions(result.page.submissions)
+      journal.mergeHistory(result.page.items, result.page.submissions)
       journal.hasOlder = result.page.hasOlder
       journal.olderCursor = result.page.window.oldest
     } catch (error) {
@@ -919,8 +949,9 @@ class ChatView {
       sessionId: journal.sessionId, ...(journal.cursor ? { cursor: journal.cursor } : {})
     }, event => {
       if (this.side !== side || !this.currentHost(host) || !host.available) return
-      if (!['snapshot', 'reset', 'batch'].includes(event.type) || event.sessionId !== journal.sessionId) {
-        return fail(new OrcaError(event.type === 'end' ? 'disconnected' : 'invalid_protocol'))
+      if (!isRecord(event) || !['snapshot', 'reset', 'batch'].includes(event.type) || event.sessionId !== journal.sessionId) {
+        side.unsubscribe?.()
+        return fail(new OrcaError(event?.type === 'end' ? 'disconnected' : 'invalid_protocol'))
       }
       try {
         journal.apply(event)
@@ -941,6 +972,7 @@ class ChatView {
         }
         this.render()
       } catch {
+        side.unsubscribe?.()
         fail(new OrcaError('invalid_protocol'))
       }
     }, fail)
@@ -1385,11 +1417,9 @@ class ChatView {
     if (side && message.type === 'sideClose') { this.closeSide(); this.render(); return }
     if (side && message.type === 'sideOpen') return this.select(side.id)
     if (message.type === 'attachSelection') return this.attach(undefined, journal)
-    if (['draft', 'send'].includes(message.type)) {
-      if (typeof message.text !== 'string' || message.text.length > 512 * 1024 ||
-          !Number.isSafeInteger(message.editVersion) || message.editVersion < draft.editVersion) return
-      draft.text = message.text
-      draft.editVersion = message.editVersion
+    if (message.type === 'draft') {
+      applyDraftEdit(draft, message)
+      return
     }
     if (message.type === 'remove' && Number.isInteger(message.index) &&
         message.index >= 0 && message.index < draft.attachments.length) {
@@ -1428,12 +1458,14 @@ class ChatView {
     }
     if (message.type === 'nativeCommand' && typeof message.command === 'string' &&
         /^[a-zA-Z0-9_:/.-]{1,180}$/.test(message.command)) return this.nativeCommand(message.command, draft, journal)
-    if (message.type === 'send' && journal.ready && !journal.writing) {
+    if (message.type === 'send') {
+      const upload = this.uploads.get(journal)
+      const available = journal.ready && !journal.writing && !journal.pendingFork &&
+        (!upload || upload.transfer.cancelled)
+      if (!admitDraftSend(draft, message, available)) return
       const text = draft.text
       const editVersion = draft.editVersion
       const attachments = [...draft.attachments]
-      const upload = this.uploads.get(journal)
-      if (upload && !upload.transfer.cancelled) return
       const host = this.hosts.get(journal.host)
       const staged = this.stagedFiles(draft, host)
       const files = [...staged]

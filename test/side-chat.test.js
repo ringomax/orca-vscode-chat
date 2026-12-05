@@ -1,6 +1,6 @@
-const test = require('node:test')
-const assert = require('node:assert/strict')
-const { canCreateSideWithQuestion, readSideFence } = require('../src/side-chat')
+import { test } from 'vitest'
+import assert from 'node:assert/strict'
+import { canCreateSideWithQuestion, readSideFence } from '../src/side-chat'
 
 test('old companions use a destination subscription instead of an unsupported create payload', async () => {
   const features = ['agentSession.create.message.v1']
