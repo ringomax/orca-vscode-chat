@@ -171,6 +171,7 @@ const { mountComposer, mountTranscript, mountComposerActions, mountNativeRows, s
     updateSend()
     byId('send').setAttribute('aria-label', state.writing ? 'Working…' : 'Send')
     byId('stop').hidden = !state.canStop
+    byId('reviewChanges').hidden = !state.canReviewChanges
     byId('revealChat').hidden = !state.canRevealChat
     byId('sessionOptions').hidden = !state.canOptions
     byId('enqueue').hidden = !state.canQueue
@@ -247,6 +248,7 @@ const { mountComposer, mountTranscript, mountComposerActions, mountNativeRows, s
   byId('pair').onclick = () => send('pair')
   byId('refresh').onclick = () => send('refresh')
   byId('older').onclick = () => { timeline.keepPosition(); send('older') }
+  byId('reviewChanges').onclick = () => send('reviewChanges')
   byId('revealChat').onclick = () => send('revealChat')
   byId('attachSelection').onclick = () => send('attachSelection')
   byId('sessionOptions').onclick = () => send('options')

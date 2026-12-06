@@ -56,7 +56,8 @@ export class CliChatHost implements RpcClient {
 
   private invoke(method: string, params: RpcParams | null, next: (value: unknown) => void,
     fail: (error: OrcaError) => void, streaming: boolean): Cancel {
-    const operation = operations.get(method)
+    const operation = method === 'agentSession.reveal' && params?.recordedDiff !== undefined
+      ? 'reviewChanges' : operations.get(method)
     if (!operation) {
       queueMicrotask(() => fail(new OrcaError('method_not_found')))
       return () => {}

@@ -29,6 +29,7 @@ const operations = {
   send: 'agentSession.send', stop: 'agentSession.cancel',
   conversationCommand: 'agentSession.conversationCommand',
   approve: 'agentSession.respondToApproval', answer: 'agentSession.respondToQuestion',
+  reviewChanges: 'agentSession.reveal',
   options: 'agentSession.options', rewind: 'agentSession.rewind', reveal: 'agentSession.reveal', setOption: 'agentSession.setOption',
   queueSend: 'agentSession.queuedMessageSend', queueRemove: 'agentSession.queuedMessageDelete',
   queueResume: 'agentSession.queuedMessagesResume'
@@ -158,6 +159,15 @@ async function main(): Promise<void> {
     write({ error: 'invalid_argument' })
     return
   }
+  if (operation === 'reviewChanges') {
+    const diff = params.recordedDiff
+    if (!diff || Object.keys(params).some(key => !['sessionId', 'recordedDiff'].includes(key)) ||
+        Object.keys(diff).some(key => !['runtimeId', 'workspaceId', 'itemId', 'revision'].includes(key)) ||
+        [diff.runtimeId, diff.workspaceId, diff.itemId].some(value => typeof value !== 'string' || !value || value.length > 4096) ||
+        !Number.isSafeInteger(diff.revision) || diff.revision < 0) {
+      return write({ error: 'invalid_argument' })
+    }
+  }
   if (operation === 'reveal' && Object.keys(params).some(key => key !== 'sessionId')) {
     write({ error: 'invalid_argument' })
     return
@@ -237,7 +247,8 @@ async function main(): Promise<void> {
           clearTimeout(ready)
           if (!watch && operation !== 'inspect') return status(epoch)
           const value = operation === 'inspect' && frame.result && typeof frame.result === 'object'
-            ? { binding: route, rowActions: ['reveal', 'rewind', 'fork', 'image', 'childStop', 'openFile', 'forkWithQuestion', 'upload', 'originatingClient'], status: {
+            ? { binding: route, rowActions: ['reveal', 'reviewChanges', 'rewind', 'fork', 'image', 'childStop', 'openFile', 'forkWithQuestion', 'upload', 'originatingClient'], status: {
+              runtimeId: epoch,
               appVersion: Reflect.get(frame.result, 'appVersion'),
               capabilities: Reflect.get(frame.result, 'capabilities'),
               runtimeProtocolVersion: Reflect.get(frame.result, 'runtimeProtocolVersion')
@@ -249,7 +260,7 @@ async function main(): Promise<void> {
     if (!watch && operation !== 'inspect') {
       const epoch = await preflight
       if (!finished && epoch && sub.sendRequest) {
-        if (await binding() !== route) return end('runtime_replaced')
+        if (await binding() !== route || (operation === 'reviewChanges' && params.recordedDiff.runtimeId !== epoch)) return end('runtime_replaced')
         let request = operation === 'pickerFiles'
           ? { worktree: 'id:' + fileWorkspace, followSymlinks: false, includeIgnored: false, maxResults: 5000 }
           : operation === 'pickerBotChats' ? { botId: params.botId, callerSessionId: session } : uploadRequest ?? params

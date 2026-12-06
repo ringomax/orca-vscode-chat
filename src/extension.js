@@ -13,6 +13,7 @@ const { nativeChatForkSupport } = require('../vendor/native-chat/src/shared/nati
 const { isRootAgentJournalItem } = require('../vendor/native-chat/src/shared/agent-session/journal/agent-session-journal-producer')
 const { projectStructuredItemToNativeChat, projectStructuredItemsToNativeChat } = require('../vendor/native-chat/src/shared/agent-session/view/structured-agent-session-projection')
 const { nativeChatTurnMembership } = require('../vendor/native-chat/src/shared/native-chat/transcript/turns/native-chat-turn-membership')
+const { buildEditSummaries } = require('../vendor/native-chat/src/shared/native-chat/tools/native-chat-edit-cards')
 const { nativeChatRowOffersRewind } = require('../vendor/native-chat/src/shared/native-chat/transcript/turns/native-chat-rewind-eligibility')
 const { realpath, stat } = require('node:fs/promises')
 const { isAbsolute, relative, resolve, sep } = require('node:path')
@@ -103,7 +104,7 @@ class ChatView {
       <link rel="stylesheet" href="${nativeStyles}"><link rel="stylesheet" href="${utilities}"><link rel="stylesheet" href="${uri('chat.css')}"><link rel="stylesheet" href="${uri('native-chat-appearance.css')}"><title>Orca Chat</title></head>
       <body class="native-chat-appearance" data-native-chat-root><div id="chat-panes"><section id="source-pane"><div id="source-content"><header>
         <div class="toolbar"><div class="destination-picker"><input id="chats" type="text" role="combobox" aria-label="Orca conversation" placeholder="Search conversations" aria-controls="destination-list" aria-autocomplete="list" aria-expanded="false" autocomplete="off"><div id="destination-list" role="listbox" aria-label="Conversations" hidden></div></div>
-        <button id="pair" class="secondary">Pair Host</button><button id="refresh" class="secondary" hidden>Reconnect</button><button id="revealChat" class="secondary" hidden>Open in Orca</button><button id="sessionOptions" class="secondary" hidden>Options</button></div>
+        <button id="pair" class="secondary">Pair Host</button><button id="refresh" class="secondary" hidden>Reconnect</button><button id="reviewChanges" class="secondary" hidden>Review changes</button><button id="revealChat" class="secondary" hidden>Open in Orca</button><button id="sessionOptions" class="secondary" hidden>Options</button></div>
         <p id="connection" role="status"></p><p id="notice" aria-live="polite"></p>
       </header><main id="transcript">
         <button id="older" class="secondary" hidden>Load earlier messages</button><div id="native-transcript"></div>
@@ -287,7 +288,7 @@ class ChatView {
       this.connectionText = `${localLabel} · ${status.appVersion || 'Orca'}`
       this.catalogMessage = ''
       this.hosts.clear()
-      this.registerHost(transport, localHost, localLabel + ' (local)', transport, status.capabilities)
+      this.registerHost(transport, localHost, localLabel + ' (local)', transport, status.capabilities, status.runtimeId)
       void this.discoverHosts(transport)
       this.render()
     } catch (error) {
@@ -295,9 +296,9 @@ class ChatView {
     }
   }
 
-  registerHost(parent, key, label, transport, features) {
+  registerHost(parent, key, label, transport, features, runtimeId) {
     const host = {
-      key, label, transport, parent, available: true, features,
+      key, label, transport, parent, available: true, features, runtimeId,
       statuses: new Map(), tabs: new Map(), botHomeNames: new Map()
     }
     this.hosts.set(key, host)
@@ -347,7 +348,7 @@ class ChatView {
       }
       const key = 'cli:' + binding
       const remote = new CliChatHost(config, binding)
-      this.registerHost(parent, key, config.environment + ' (CLI)', remote, status.capabilities)
+      this.registerHost(parent, key, config.environment + ' (CLI)', remote, status.capabilities, status.runtimeId)
       this.hosts.get(key).cli = { config, binding, rowActions: Array.isArray(rowActions) ? rowActions : [] }
     } catch (error) {
       if (this.transport === parent) {
@@ -367,7 +368,7 @@ class ChatView {
           !Array.isArray(status.capabilities) || !status.capabilities.includes('agent-session.structured.v1')) {
         throw new OrcaError('unsupported_protocol')
       }
-      this.registerHost(parent, row.key, row.label, remote, status.capabilities)
+      this.registerHost(parent, row.key, row.label, remote, status.capabilities, status.runtimeId)
     } catch {
       if (this.transport === parent) {
         const host = { key: row.key, label: row.label, parent, available: false }
@@ -725,6 +726,41 @@ class ChatView {
       return false
     } finally {
       journal.writing = false
+      this.render()
+    }
+  }
+
+  recordedDiff(journal, host) {
+    if (!journal?.ready || !supportsRowAction(host, 'reviewChanges', 'agent-session.recorded-diff-review.v1')) return
+    const workspaceId = this.sessionLocation(journal, host)?.workspaceId
+    if (!workspaceId || typeof host.runtimeId !== 'string' || !host.runtimeId) return
+    let latest
+    for (const item of journal.items.values()) {
+      if (latest && item.sequence <= latest.sequence) continue
+      const message = projectStructuredItemToNativeChat(item)
+      if (message && buildEditSummaries(message.blocks).size) latest = item
+    }
+    return latest && { runtimeId: host.runtimeId, workspaceId, itemId: latest.itemId, revision: latest.revision }
+  }
+
+  async reviewChanges(journal) {
+    const host = this.hosts.get(journal.host)
+    const recordedDiff = this.recordedDiff(journal, host)
+    if (!recordedDiff || journal.revealing) return
+    journal.revealing = true
+    try {
+      const result = await host.transport.call('agentSession.reveal', {
+        sessionId: journal.sessionId, recordedDiff
+      })
+      if (!result?.ok || result.sessionId !== journal.sessionId ||
+          result.runtimeId !== recordedDiff.runtimeId || result.workspaceId !== recordedDiff.workspaceId || result.itemId !== recordedDiff.itemId ||
+          result.revision !== recordedDiff.revision) {
+        if (this.hasJournal(journal)) this.notice = 'Orca could not open these recorded changes.'
+      }
+    } catch (error) {
+      if (this.hasJournal(journal)) this.notice = describe(error)
+    } finally {
+      journal.revealing = false
       this.render()
     }
   }
@@ -1441,6 +1477,7 @@ class ChatView {
         this.stoppableChildren(journal, this.hosts.get(journal.host)).includes(message.taskId)) {
       return this.mutate('agentSession.cancel', { turnId: 'background-tasks', scope: 'background-tasks', taskId: message.taskId }, undefined, journal)
     }
+    if (!side && message.type === 'reviewChanges') return this.reviewChanges(journal)
     if (message.type === 'revealChat') return this.revealConversation(journal)
     if (message.type === 'previewImage' && Number.isSafeInteger(message.requestId) &&
         typeof message.itemId === 'string' && Number.isSafeInteger(message.revision) &&
@@ -1722,6 +1759,7 @@ class ChatView {
       forkSources: this.forkSources(j, destination, status),
       canSideChat: j?.forkIdentity?.support.kind === 'known',
       forkIds, forkMode: j?.forkIdentity?.support.fork, pendingFork: j?.pendingFork ?? null,
+      canReviewChanges: Boolean(this.recordedDiff(j, destination)),
       canRevealChat: supportsRowAction(destination, 'reveal', 'agent-session.structured.reveal.v1'),
       canRewind: Boolean(writable && !active && !j?.rewindChecking && !draft?.text.trim() && !draft?.attachments.length && !draft?.files?.length &&
         supportsRowAction(destination, 'rewind', 'agent-session.rewind.v1')),
